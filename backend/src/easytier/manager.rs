@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::config::{Config, EasyTierSettings};
 use crate::db::{Db, NewNodeLog};
 use crate::util::now_ms;
+use crate::util::redact::redact_secrets;
 
 const MAX_BUFFER: usize = 2000;
 
@@ -307,7 +308,8 @@ impl ProcessManager {
         let line = LogLine {
             network_id: proc.network_id.clone(),
             level: detect_level(&text).to_string(),
-            message: text,
+            // core 日志可能包含 network_secret / 私钥明文，入库与推送前统一脱敏
+            message: redact_secrets(&text).into_owned(),
             created_at: now_ms(),
         };
         {
@@ -325,7 +327,7 @@ impl ProcessManager {
         let line = LogLine {
             network_id: network_id.to_string(),
             level: level.to_string(),
-            message: message.to_string(),
+            message: redact_secrets(message).into_owned(),
             created_at: now_ms(),
         };
         self.inner.pending.lock().unwrap().push(line.clone());

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import type { DataTableColumns } from "naive-ui";
 import { RefreshOutline, TrashOutline, SearchOutline } from "@vicons/ionicons5";
 import LogViewer, { type LogLine } from "@/components/LogViewer.vue";
+import axios from "axios";
 import { logApi, networkApi } from "@/api";
 import { extractError } from "@/api/client";
 import { message, dialog } from "@/utils/feedback";
@@ -76,8 +77,12 @@ const logPageSize = ref(50);
 const logTotal = ref(0);
 const liveOn = ref(false);
 
+// 运行日志仅网络所有者与管理员可读；无权限时关闭实时流并展示提示
+const logAccessDenied = ref(false);
+const streamEnabled = computed(() => !logAccessDenied.value);
+
 const networkIdRef = computed(() => logNetworkId.value);
-const { lines: liveLines, connected } = useLogStream(networkIdRef, 800);
+const { lines: liveLines, connected } = useLogStream(networkIdRef, 800, streamEnabled);
 
 async function loadNodeLogs() {
   logLoading.value = true;
@@ -91,8 +96,15 @@ async function loadNodeLogs() {
     });
     logItems.value = res.items;
     logTotal.value = res.total;
+    logAccessDenied.value = false;
   } catch (err) {
-    message.error(extractError(err));
+    if (axios.isAxiosError(err) && err.response?.status === 403) {
+      logAccessDenied.value = true;
+      logItems.value = [];
+      logTotal.value = 0;
+    } else {
+      message.error(extractError(err));
+    }
   } finally {
     logLoading.value = false;
   }
@@ -232,6 +244,14 @@ onMounted(async () => {
 
         <!-- 节点运行日志 -->
         <n-tab-pane name="runtime" :tab="t('logs.tabRuntime')">
+          <n-alert
+            v-if="logAccessDenied"
+            type="warning"
+            :show-icon="true"
+            style="margin-bottom: 12px"
+          >
+            {{ t("logs.accessDenied") }}
+          </n-alert>
           <div class="toolbar">
             <n-select
               v-model:value="logNetworkId"

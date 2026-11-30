@@ -5,6 +5,8 @@ import type { LogLine } from "@/components/LogViewer.vue";
 export function useLogStream(
   networkId: Ref<string | undefined>,
   max = 800,
+  // 无权限（例如非网络所有者）时置为 false，避免 EventSource 反复重连
+  enabled: Ref<boolean> = ref(true),
 ): { lines: Ref<LogLine[]>; connected: Ref<boolean>; clear: () => void } {
   const lines = ref<LogLine[]>([]);
   const connected = ref(false);
@@ -40,12 +42,16 @@ export function useLogStream(
     connected.value = false;
   }
 
-  watch(networkId, () => {
+  watch([networkId, enabled], ([, allowed]) => {
     lines.value = [];
-    connect();
+    if (allowed) {
+      connect();
+    } else {
+      disconnect();
+    }
   });
 
-  connect();
+  if (enabled.value) connect();
   onUnmounted(disconnect);
 
   return { lines, connected, clear: () => (lines.value = []) };

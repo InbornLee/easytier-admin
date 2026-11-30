@@ -16,7 +16,7 @@ use crate::error::{forbidden, AppResult};
 use crate::middleware::AuthUser;
 use crate::services::audit::{list_audit_logs, ListAuditParams};
 use crate::services::log::{clear_node_logs, list_node_logs, ListNodeLogsParams};
-use crate::services::network::{accessible_network_ids, require_network_access};
+use crate::services::network::{owned_network_ids, require_network_owner};
 use crate::state::SharedState;
 
 #[derive(Deserialize, Default)]
@@ -95,12 +95,14 @@ async fn nodes_handler(
     Query(query): Query<NodeLogsQuery>,
     user: AuthUser,
 ) -> AppResult<JsonResponse<Value>> {
+    // 运行日志可能包含 network_secret / 节点私钥明文（历史数据已脱敏，但权限仍收紧），
+    // 仅网络所有者与管理员可读；被分享的用户（含 manage 权限）不返回。
     let network_ids = match query.network_id.as_deref() {
         Some(nid) => {
-            require_network_access(&state, nid, &user, false)?;
+            require_network_owner(&state, nid, &user)?;
             None
         }
-        None => accessible_network_ids(&state, &user)?.map(|s| s.into_iter().collect::<Vec<_>>()),
+        None => owned_network_ids(&state, &user)?.map(|s| s.into_iter().collect::<Vec<_>>()),
     };
     let result = list_node_logs(
         &state,
@@ -123,7 +125,7 @@ async fn runtime_handler(
     Query(query): Query<RuntimeQuery>,
     user: AuthUser,
 ) -> AppResult<JsonResponse<Value>> {
-    require_network_access(&state, &network_id, &user, false)?;
+    require_network_owner(&state, &network_id, &user)?;
     let limit = query.limit.unwrap_or(300).clamp(1, 1000);
     Ok(JsonResponse(json!({
         "items": state.pm.recent_logs(&network_id, limit),
@@ -136,7 +138,7 @@ async fn clear_handler(
     user: AuthUser,
 ) -> AppResult<JsonResponse<Value>> {
     if let Some(nid) = query.network_id.as_deref() {
-        require_network_access(&state, nid, &user, true)?;
+        require_network_owner(&state, nid, &user)?;
     } else if user.role != "admin" {
         return Err(forbidden("仅管理员可清理全部日志"));
     }
@@ -151,12 +153,12 @@ async fn stream_handler(
 ) -> AppResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let network_filter: Option<String> = match query.network_id.as_deref() {
         Some(nid) => {
-            require_network_access(&state, nid, &user, false)?;
+            require_network_owner(&state, nid, &user)?;
             Some(nid.to_string())
         }
         None => None,
     };
-    let allowed: Option<HashSet<String>> = accessible_network_ids(&state, &user)?;
+    let allowed: Option<HashSet<String>> = owned_network_ids(&state, &user)?;
 
     let rx = state.pm.subscribe();
     let ready = futures_util::stream::once(async {

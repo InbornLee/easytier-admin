@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::util::now_ms;
 
 use super::metrics::{get_traffic_series, TrafficPoint};
-use super::network::{accessible_network_ids, require_network_access};
+use super::network::{accessible_network_ids, owned_network_ids, require_network_access};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +76,8 @@ pub struct DashboardSummary {
 
 pub fn get_dashboard_summary(state: &AppState, user: &AuthUser) -> AppResult<DashboardSummary> {
     let allowed = accessible_network_ids(state, user)?;
+    // 运行日志（含最近错误）可能包含 network_secret / 私钥，只能由所有者读取
+    let owned = owned_network_ids(state, user)?;
     let network_rows = match &allowed {
         None => state.db.list_networks()?,
         Some(_) => state.db.list_networks_for_user(&user.id)?,
@@ -124,10 +126,10 @@ pub fn get_dashboard_summary(state: &AppState, user: &AuthUser) -> AppResult<Das
 
     let recent_errors = state
         .db
-        .list_recent_errors(if allowed.is_none() { 10 } else { 200 })?
+        .list_recent_errors(if owned.is_none() { 10 } else { 200 })?
         .iter()
         .filter(|row| {
-            allowed
+            owned
                 .as_ref()
                 .map(|s| {
                     row.network_id

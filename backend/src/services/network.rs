@@ -185,6 +185,38 @@ pub fn accessible_network_ids(
     Ok(Some(rows.into_iter().map(|r| r.id).collect()))
 }
 
+/// 用户作为所有者（owner）的网络 ID 集合；None 表示全部（管理员）。
+///
+/// 与 `accessible_network_ids` 的区别：被分享（含 manage 权限）的网络不计入，
+/// 用于运行日志这类可能包含密钥的敏感数据。
+pub fn owned_network_ids(state: &AppState, user: &AuthUser) -> AppResult<Option<HashSet<String>>> {
+    if user.role == "admin" {
+        return Ok(None);
+    }
+    let rows = state.db.list_networks()?;
+    Ok(Some(
+        rows.into_iter()
+            .filter(|row| row.owner_id.as_deref() == Some(user.id.as_str()))
+            .map(|row| row.id)
+            .collect(),
+    ))
+}
+
+/// 校验用户是该网络的所有者或管理员。
+///
+/// 用于运行日志等敏感只读接口：即便拥有 manage / view 分享权限也无法读取，
+/// 避免共享用户借日志拿到 network_secret 或节点私钥后越权接入网络。
+pub fn require_network_owner(state: &AppState, id: &str, user: &AuthUser) -> AppResult<NetworkRow> {
+    let row = get_network_row_or_throw(state, id)?;
+    if user.role == "admin" || row.owner_id.as_deref() == Some(user.id.as_str()) {
+        return Ok(row);
+    }
+    match access_level(state, &row, user)? {
+        Some(_) => Err(forbidden("仅网络所有者或管理员可查看该网络的运行日志")),
+        None => Err(not_found("网络不存在")),
+    }
+}
+
 pub fn list_networks_for_user(state: &AppState, user: &AuthUser) -> AppResult<Vec<PublicNetwork>> {
     if user.role == "admin" {
         return Ok(state

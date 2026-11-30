@@ -289,6 +289,8 @@ easytier-core -c config.toml --credential <凭据密钥>
 - 内置防爆破机制：同一账号 15 分钟内连续失败 5 次后锁定（60 秒起指数退避，单次最长 30 分钟）；同一来源 IP 10 分钟内失败 20 次后锁定 10 分钟。失败计数持久化到 SQLite，服务重启不会重置锁定。
 - 支持 **TOTP 双因子认证**（Google Authenticator / Microsoft Authenticator / 1Password 等）：绑定后每次登录都必须输入 6 位动态码；密钥以 AES-256-GCM 加密入库，同一时间步的动态码不可重放。
 - 鉴权失败会写入结构化日志（`<DATA_DIR>/logs/auth.log`），可直接对接宿主机 **fail2ban** 实现系统级 IP 封禁，详见下文。
+- **运行日志脱敏**：EasyTier core 在部分日志中会打印完整配置，控制台在采集的唯一入口（入库 / SSE 实时推送 / 前端日志中心）统一把 `network_secret`、`local_private_key`、`credential_secret` 等值替换为 `***`，避免网络接入密钥与节点私钥通过日志外泄。
+- **运行日志仅所有者可读**：`/api/logs/*`、`/api/networks/:id/logs` 与仪表盘的「最近错误日志」只对网络所有者和管理员开放；仅被分享（含 `manage` 权限）的用户无法读取，防止借日志拿到 `network_secret` 或私钥后越权接入网络。
 - 只有在 `TRUST_PROXY=true` 时才信任 `X-Forwarded-For` / `X-Real-IP`；服务直接暴露时请保持 `false`，否则攻击者可伪造来源 IP 绕过登录限流。开启后优先采用 `X-Real-IP`，否则取 `X-Forwarded-For` **最右侧**的合法地址（最近的代理写入，客户端伪造的左侧值会被忽略）。
 - 修改/重置密码后，所有旧登录令牌立即失效（JWT 与当前密码哈希绑定），无需等待 `JWT_TTL` 过期。
 - 登录接口对不存在的用户名也执行同等代价的 Argon2 校验，避免通过响应时间差异枚举账号。

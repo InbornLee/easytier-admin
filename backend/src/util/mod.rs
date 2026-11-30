@@ -1,6 +1,7 @@
 pub mod crypto;
 pub mod format;
 pub mod password;
+pub mod redact;
 pub mod totp;
 pub mod x25519;
 

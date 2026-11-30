@@ -29,6 +29,7 @@ export default {
       cleared: "已清空",
       count: "{n} 条",
       empty: "暂无日志",
+      accessDenied: "网络运行日志仅网络所有者与管理员可查看；当前账号只有该网络的分享权限。",
     },
   },
   en: {
@@ -61,6 +62,8 @@ export default {
       cleared: "Cleared",
       count: "{n} entries",
       empty: "No logs",
+      accessDenied:
+        "Network runtime logs are visible only to the network owner and administrators; this account only has shared access.",
     },
   },
 };

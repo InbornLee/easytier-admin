@@ -13,9 +13,9 @@ use crate::services::credential::list_credentials;
 use crate::services::metrics::remove_network_series;
 use crate::services::network::{
     access_level, create_network, delete_network, get_config_text, get_live_state,
-    get_network_row_or_throw, list_networks_for_user, require_network_access, restart_network,
-    start_network, stop_network, to_public_network, transfer_network_owner, update_network,
-    AccessLevel, NetworkFields,
+    get_network_row_or_throw, list_networks_for_user, require_network_access,
+    require_network_owner, restart_network, start_network, stop_network, to_public_network,
+    transfer_network_owner, update_network, AccessLevel, NetworkFields,
 };
 use crate::services::node::{enrich_nodes_with_live, list_nodes};
 use crate::services::topology::build_topology;
@@ -352,7 +352,8 @@ async fn runtime_logs_handler(
     Query(query): Query<LogsQuery>,
     user: AuthUser,
 ) -> AppResult<JsonResponse<Value>> {
-    require_network_access(&state, &id, &user, false)?;
+    // 运行日志可能包含密钥明文，仅所有者与管理员可读
+    require_network_owner(&state, &id, &user)?;
     let limit = query.limit.unwrap_or(300).clamp(1, 1000);
     Ok(JsonResponse(json!({
         "items": state.pm.recent_logs(&id, limit),
