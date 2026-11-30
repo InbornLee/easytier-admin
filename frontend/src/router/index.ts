@@ -91,9 +91,16 @@ router.beforeEach(async (to) => {
   if (!auth.user) {
     return { name: "login", query: { redirect: to.fullPath } };
   }
-  // 系统设置仅管理员可用（后端接口同样有 AdminUser 校验）。
+  // 系统设置中的「用户管理」「EasyTier 设置」仅管理员可用（后端接口同样有 AdminUser 校验）；
+  // 「账号安全」对所有角色开放，便于自助绑定动态验证码。
   if (to.name === "settings" && auth.user.role !== "admin") {
-    return { name: "dashboard" };
+    if (to.query.tab && to.query.tab !== "security") {
+      return { name: "settings", query: { tab: "security" }, replace: true };
+    }
+  }
+  // 管理员开启强制动态验证码后，未绑定的账号只能停留在账号安全页完成绑定。
+  if (auth.user.totpRequired && !auth.user.totpEnabled && to.name !== "settings") {
+    return { name: "settings", query: { tab: "security" } };
   }
   return true;
 });

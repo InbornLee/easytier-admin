@@ -8,7 +8,7 @@ use crate::easytier::cli::check_binaries;
 use crate::error::{bad_request, AppResult};
 use crate::middleware::{AdminUser, AuthUser};
 use crate::services::audit::{record_audit, AuditInput};
-use crate::services::settings::{get_effective_settings, get_settings, update_settings};
+use crate::services::settings::{get_effective_settings, get_settings, update_settings, TotpMode};
 use crate::state::SharedState;
 use crate::util::now_ms;
 
@@ -111,6 +111,16 @@ async fn settings_put_handler(
             validate_port(key, value)?;
             patch.insert(key.to_string(), value.clone());
         }
+    }
+    if let Some(value) = object.get("security.totpMode") {
+        let valid = value.as_str().and_then(TotpMode::parse).is_some();
+        if !valid {
+            return Err(bad_request(
+                "security.totpMode 仅支持 optional 或 required",
+                None,
+            ));
+        }
+        patch.insert("security.totpMode".to_string(), value.clone());
     }
     if let Some(value) = object.get("log.retentionDays") {
         let valid = value

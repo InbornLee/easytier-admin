@@ -29,6 +29,9 @@ backend/data/
 *.p12
 *.pfx
 
+# 部署侧资产（fail2ban 规则、运维脚本等，仅存在于部署机，不入库）
+deploy/
+
 # 日志与系统文件
 *.log
 .DS_Store

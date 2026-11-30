@@ -58,6 +58,11 @@ pub struct Config {
     /// 防止未初始化的实例在公网被抢先注册管理员。
     pub setup_token: Option<String>,
 
+    /// fail2ban 采集用的鉴权失败日志路径（默认 `<DATA_DIR>/logs/auth.log`）。
+    pub auth_log_path: PathBuf,
+    /// 是否写入鉴权失败日志（关闭后 fail2ban 无法自动封禁）。
+    pub auth_log_enabled: bool,
+
     pub easytier: EasyTierSettings,
 }
 
@@ -190,6 +195,20 @@ impl Config {
         let credentials_dir = ensure_dir(&data_dir.join("credentials"));
         let logs_dir = ensure_dir(&data_dir.join("logs"));
 
+        let auth_log_path = {
+            let raw = env_str("AUTH_LOG_PATH", "");
+            if raw.is_empty() {
+                logs_dir.join("auth.log")
+            } else {
+                let p = PathBuf::from(&raw);
+                if p.is_absolute() {
+                    p
+                } else {
+                    data_dir.join(p)
+                }
+            }
+        };
+
         let app_secret = resolve_app_secret(&data_dir);
 
         Config {
@@ -219,6 +238,9 @@ impl Config {
                     Some(token)
                 }
             },
+
+            auth_log_path,
+            auth_log_enabled: env_bool("AUTH_LOG_ENABLED", true),
 
             easytier: EasyTierSettings {
                 core_path: env_str("EASYTIER_CORE_PATH", "easytier-core"),

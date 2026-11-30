@@ -6,17 +6,63 @@ use crate::error::AppResult;
 use crate::state::AppState;
 use crate::util::now_ms;
 
-pub const EDITABLE_KEYS: [&str; 6] = [
+pub const EDITABLE_KEYS: [&str; 7] = [
     "easytier.corePath",
     "easytier.cliPath",
     "easytier.defaultExternalNode",
     "easytier.rpcPortStart",
     "easytier.listenPortStart",
     "log.retentionDays",
+    "security.totpMode",
 ];
 
 pub const LOG_RETENTION_KEY: &str = "log.retentionDays";
 pub const DEFAULT_LOG_RETENTION_DAYS: i64 = 30;
+
+/// 动态验证码（TOTP）的全局策略键。
+pub const TOTP_MODE_KEY: &str = "security.totpMode";
+
+/// TOTP 绑定策略：
+/// - `optional`：用户自愿绑定，绑定后登录必须提供动态码（默认）；
+/// - `required`：所有用户都必须绑定，未绑定者登录后仅能访问账号相关接口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpMode {
+    Optional,
+    Required,
+}
+
+impl TotpMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TotpMode::Optional => "optional",
+            TotpMode::Required => "required",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "optional" => Some(TotpMode::Optional),
+            "required" => Some(TotpMode::Required),
+            _ => None,
+        }
+    }
+}
+
+/// 当前生效的 TOTP 策略（默认 optional）。
+pub fn get_totp_mode(state: &AppState) -> TotpMode {
+    state
+        .db
+        .get_setting(TOTP_MODE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| TotpMode::parse(&v))
+        .unwrap_or(TotpMode::Optional)
+}
+
+/// 是否强制所有用户绑定动态验证码。
+pub fn is_totp_required(state: &AppState) -> bool {
+    get_totp_mode(state) == TotpMode::Required
+}
 
 /// 数据库中的原始覆盖项
 pub fn get_settings(state: &AppState) -> AppResult<HashMap<String, String>> {
@@ -45,6 +91,10 @@ pub fn get_effective_settings(state: &AppState) -> Map<String, Value> {
     map.insert(
         LOG_RETENTION_KEY.to_string(),
         json!(get_log_retention_days(state)),
+    );
+    map.insert(
+        TOTP_MODE_KEY.to_string(),
+        json!(get_totp_mode(state).as_str()),
     );
     map
 }

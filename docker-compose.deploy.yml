@@ -55,6 +55,9 @@ services:
       - COOKIE_PERSIST=${COOKIE_PERSIST:-false}
       # 反向代理后置 true 以获取真实客户端 IP；直接暴露时保持 false
       - TRUST_PROXY=${TRUST_PROXY:-false}
+      # 鉴权失败日志（fail2ban 采集用）；写入 /data/logs，随数据目录持久化到宿主机
+      - AUTH_LOG_ENABLED=${AUTH_LOG_ENABLED:-true}
+      - AUTH_LOG_PATH=${AUTH_LOG_PATH:-/data/logs/auth.log}
       # 可选：首次初始化令牌（防止未初始化实例被抢注管理员）
       - SETUP_TOKEN=${SETUP_TOKEN:-}
     volumes:

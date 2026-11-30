@@ -23,6 +23,10 @@ pub struct PublicUser {
     pub created_at: i64,
     pub updated_at: i64,
     pub last_login_at: Option<i64>,
+    /// 是否已绑定 TOTP 动态验证码（不泄露密钥本身）。
+    pub totp_enabled: bool,
+    /// 完成 TOTP 绑定的时间戳（毫秒）。
+    pub totp_bound_at: Option<i64>,
 }
 
 pub fn is_valid_role(role: &str) -> bool {
@@ -40,6 +44,8 @@ fn to_public(row: &UserRow) -> PublicUser {
         created_at: row.created_at,
         updated_at: row.updated_at,
         last_login_at: row.last_login_at,
+        totp_enabled: row.totp_enabled,
+        totp_bound_at: row.totp_bound_at,
     }
 }
 
@@ -101,6 +107,10 @@ pub async fn create_user(state: &AppState, input: CreateUserInput) -> AppResult<
         created_at: now,
         updated_at: now,
         last_login_at: None,
+        totp_secret_enc: None,
+        totp_enabled: false,
+        totp_last_step: 0,
+        totp_bound_at: None,
     };
     state.db.insert_user(&row)?;
     Ok(to_public(&row))
@@ -125,11 +135,17 @@ pub async fn verify_login(
     if !verify_password(row.password_hash.clone(), password.to_string()).await {
         return Ok(None);
     }
+    // 注意：last_login_at 由调用方在「所有认证因素均通过」后写入，
+    // 避免只通过密码、动态码失败也刷新最近登录时间。
+    Ok(Some(to_public(&row)))
+}
+
+/// 认证全部通过后记录最近登录时间。
+pub fn touch_last_login(state: &AppState, user: &mut PublicUser) -> AppResult<()> {
     let now = now_ms();
-    state.db.update_user_last_login(&row.id, now)?;
-    let mut public = to_public(&row);
-    public.last_login_at = Some(now);
-    Ok(Some(public))
+    state.db.update_user_last_login(&user.id, now)?;
+    user.last_login_at = Some(now);
+    Ok(())
 }
 
 pub async fn change_password(
@@ -221,6 +237,8 @@ pub fn update_user(
         created_at: row.created_at,
         updated_at: now_ms(),
         last_login_at: row.last_login_at,
+        totp_enabled: row.totp_enabled,
+        totp_bound_at: row.totp_bound_at,
     })
 }
 

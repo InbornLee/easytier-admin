@@ -59,6 +59,9 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let db = Arc::new(Db::open(&config.db_path)?);
     db.ensure_schema()?;
 
+    // 预先创建 fail2ban 采集用的鉴权日志文件（避免 fail2ban 因文件缺失报错）。
+    crate::services::auth_log::init(&config.auth_log_path);
+
     let easytier = Arc::new(RwLock::new(config.easytier.clone()));
     let (log_tx, _) = broadcast::channel::<LogLine>(1024);
     let pm = ProcessManager::new(db.clone(), config.clone(), easytier.clone(), log_tx.clone());

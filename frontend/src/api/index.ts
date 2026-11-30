@@ -16,6 +16,8 @@ import type {
   SystemBinaries,
   SystemInfo,
   Topology,
+  TotpEnrollment,
+  TotpStatus,
   TrafficPoint,
   User,
 } from "@/types";
@@ -39,12 +41,32 @@ export const authApi = {
     email?: string;
     setupToken?: string;
   }) => client.post<{ user: User }>("/api/auth/setup", payload).then((r) => r.data),
-  login: (payload: { username: string; password: string }) =>
-    client.post<{ user: User }>("/api/auth/login", payload).then((r) => r.data),
+  login: (payload: { username: string; password: string; totpCode?: string }) =>
+    client
+      .post<{ user: User; totpRequired?: boolean }>("/api/auth/login", payload)
+      .then((r) => r.data),
   logout: () => client.post("/api/auth/logout").then((r) => r.data),
-  me: () => client.get<{ user: { id: string; username: string; role: string } }>("/api/auth/me").then((r) => r.data),
+  me: () =>
+    client
+      .get<{
+        user: {
+          id: string;
+          username: string;
+          role: string;
+          totpEnabled?: boolean;
+          totpRequired?: boolean;
+        };
+      }>("/api/auth/me")
+      .then((r) => r.data),
   changePassword: (payload: { oldPassword: string; newPassword: string }) =>
     client.post("/api/auth/change-password", payload).then((r) => r.data),
+  // ---- TOTP 双因子
+  totpStatus: () => client.get<TotpStatus>("/api/auth/totp").then((r) => r.data),
+  totpSetup: () => client.post<TotpEnrollment>("/api/auth/totp/setup").then((r) => r.data),
+  totpEnable: (code: string) =>
+    client.post("/api/auth/totp/enable", { code }).then((r) => r.data),
+  totpDisable: (payload: { password: string; code: string }) =>
+    client.post("/api/auth/totp/disable", payload).then((r) => r.data),
 };
 
 // ---------------------------------------------------------------- Users
@@ -64,6 +86,8 @@ export const userApi = {
   ) => client.patch<{ user: User }>(`/api/users/${id}`, payload).then((r) => r.data.user),
   resetPassword: (id: string, newPassword: string) =>
     client.post(`/api/users/${id}/reset-password`, { newPassword }).then((r) => r.data),
+  resetTotp: (id: string) =>
+    client.post(`/api/users/${id}/totp/reset`).then((r) => r.data),
   remove: (id: string) => client.delete(`/api/users/${id}`).then((r) => r.data),
   selectable: () =>
     client.get<{ items: SelectableUser[] }>("/api/users/selectable").then((r) => r.data.items),

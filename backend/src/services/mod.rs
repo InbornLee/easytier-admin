@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod auth;
+pub mod auth_log;
 pub mod credential;
 pub mod dashboard;
 pub mod log;
@@ -9,6 +10,7 @@ pub mod network;
 pub mod node;
 pub mod settings;
 pub mod topology;
+pub mod totp;
 
 use serde::Serialize;
 use serde_json::{Map, Value};

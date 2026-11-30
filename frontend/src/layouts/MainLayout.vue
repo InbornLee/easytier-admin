@@ -38,10 +38,9 @@ const menuOptions = computed<MenuOption[]>(() => {
     { label: t("nav.credentials"), key: "credentials", icon: renderIcon(KeyOutline) },
     { label: t("nav.logs"), key: "logs", icon: renderIcon(DocumentTextOutline) },
   ];
-  // 系统设置包含服务端路径、二进制检测与账号管理，仅管理员可见。
-  if (auth.user?.role === "admin") {
-    options.push({ label: t("nav.settings"), key: "settings", icon: renderIcon(SettingsOutline) });
-  }
+  // 系统设置对所有角色开放「账号安全」（改密码 / 绑定动态验证码）；
+  // 用户管理与 EasyTier 设置标签页在页面内按角色禁用，后端接口同样校验权限。
+  options.push({ label: t("nav.settings"), key: "settings", icon: renderIcon(SettingsOutline) });
   return options;
 });
 

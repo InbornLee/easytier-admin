@@ -10,6 +10,25 @@ export interface User {
   createdAt: number;
   updatedAt: number;
   lastLoginAt: number | null;
+  totpEnabled: boolean;
+  totpBoundAt: number | null;
+}
+
+/** 当前登录账号的动态验证码状态 */
+export interface TotpStatus {
+  enabled: boolean;
+  required: boolean;
+  boundAt: number | null;
+}
+
+/** 绑定 TOTP 的扫码信息 */
+export interface TotpEnrollment {
+  secret: string;
+  otpauthUrl: string;
+  digits: number;
+  period: number;
+  issuer: string;
+  account: string;
 }
 
 export interface EasyTierFlags {

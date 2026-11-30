@@ -20,6 +20,14 @@ pub struct UserRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub last_login_at: Option<i64>,
+    /// TOTP 密钥（AES-GCM 加密后的 Base32 文本）；未开始绑定时为 None。
+    pub totp_secret_enc: Option<String>,
+    /// 是否已完成绑定（pending 密钥不算启用）。
+    pub totp_enabled: bool,
+    /// 最近一次成功校验的时间步，用于拒绝重放同一个动态码。
+    pub totp_last_step: i64,
+    /// 完成绑定的时间戳（毫秒）。
+    pub totp_bound_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +163,10 @@ fn map_user(row: &Row<'_>) -> rusqlite::Result<UserRow> {
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         last_login_at: row.get("last_login_at")?,
+        totp_secret_enc: row.get("totp_secret_enc")?,
+        totp_enabled: row.get("totp_enabled")?,
+        totp_last_step: row.get("totp_last_step")?,
+        totp_bound_at: row.get("totp_bound_at")?,
     })
 }
 
@@ -277,6 +289,15 @@ fn map_audit_log(row: &Row<'_>) -> rusqlite::Result<AuditLogRow> {
 
 // ------------------------------------------------------------------ Db
 
+/// 判断表中是否已存在指定列（用于旧库的幂等迁移）。
+fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>("name"))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(names.iter().any(|n| n == column))
+}
+
 /// 数据库包含密码哈希、加密后的网络/凭据密钥，仅允许服务运行账号读写。
 #[cfg(unix)]
 fn restrict_file_permissions(path: &Path) {
@@ -327,7 +348,11 @@ impl Db {
               disabled INTEGER NOT NULL DEFAULT 0,
               created_at INTEGER NOT NULL,
               updated_at INTEGER NOT NULL,
-              last_login_at INTEGER
+              last_login_at INTEGER,
+              totp_secret_enc TEXT,
+              totp_enabled INTEGER NOT NULL DEFAULT 0,
+              totp_last_step INTEGER NOT NULL DEFAULT 0,
+              totp_bound_at INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS networks (
@@ -491,6 +516,18 @@ impl Db {
         if !has_node_key {
             conn.execute_batch("ALTER TABLE nodes ADD COLUMN local_private_key_enc TEXT")?;
         }
+
+        // 兼容旧库：为 users 补充 TOTP 双因子相关列
+        for (column, decl) in [
+            ("totp_secret_enc", "TEXT"),
+            ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("totp_last_step", "INTEGER NOT NULL DEFAULT 0"),
+            ("totp_bound_at", "INTEGER"),
+        ] {
+            if !column_exists(&conn, "users", column)? {
+                conn.execute_batch(&format!("ALTER TABLE users ADD COLUMN {column} {decl}"))?;
+            }
+        }
         Ok(())
     }
 
@@ -635,6 +672,39 @@ impl Db {
         conn.execute(
             "UPDATE users SET password_hash=?2, updated_at=?3 WHERE id=?1",
             params![id, hash, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// 写入/更新用户的 TOTP 状态。
+    ///
+    /// - `secret_enc` 为 None 表示清除密钥（解绑或重置）；
+    /// - `enabled` 表示绑定是否已通过动态码确认；
+    /// - `last_step` 用于防重放，重置时应归零。
+    pub fn set_user_totp(
+        &self,
+        id: &str,
+        secret_enc: Option<&str>,
+        enabled: bool,
+        last_step: i64,
+        bound_at: Option<i64>,
+        updated_at: i64,
+    ) -> AppResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE users SET totp_secret_enc=?2, totp_enabled=?3, totp_last_step=?4, \
+             totp_bound_at=?5, updated_at=?6 WHERE id=?1",
+            params![id, secret_enc, enabled, last_step, bound_at, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// 记录最近一次成功校验的时间步。
+    pub fn update_user_totp_last_step(&self, id: &str, step: i64) -> AppResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE users SET totp_last_step=?2 WHERE id=?1",
+            params![id, step],
         )?;
         Ok(())
     }

@@ -15,6 +15,36 @@ export default {
       passwordMismatch: "两次输入的新密码不一致",
       passwordChanged: "密码修改成功",
 
+      totpTitle: "动态验证码（TOTP 双因子）",
+      totpSubtitle: "绑定后登录时需要输入认证器 App 生成的 6 位动态码，显著降低密码泄露风险。",
+      totpEnabled: "已绑定",
+      totpDisabled: "未绑定",
+      totpBoundAt: "绑定时间",
+      totpBind: "绑定动态验证码",
+      totpBindAgain: "重新绑定",
+      totpUnbind: "解绑",
+      totpBindHint:
+        "使用认证器 App（Google Authenticator / Microsoft Authenticator / 1Password 等）扫描二维码，或手动输入密钥，然后填入 App 显示的 6 位动态码完成绑定。",
+      totpSecret: "密钥",
+      totpCode: "动态验证码",
+      totpCodePlaceholder: "6 位数字",
+      totpCodeInvalid: "请输入 6 位动态验证码",
+      totpBindSuccess: "动态验证码绑定成功，下次登录需要输入动态验证码",
+      totpUnbindTitle: "解绑动态验证码",
+      totpUnbindHint:
+        "解绑后登录仅需密码，账号安全性会下降。请同时输入密码和当前动态验证码以确认是本人操作。",
+      totpUnbindSuccess: "已解绑动态验证码",
+      totpRequiredLabel: "强制所有用户绑定动态验证码",
+      totpRequiredHint:
+        "开启后，未绑定的用户登录后必须先完成绑定，才能使用控制台其它功能；关闭时用户可自愿绑定。",
+      totpPolicySaved: "安全策略已更新",
+      totpReset: "重置动态验证码",
+      totpResetTitle: "重置动态验证码",
+      totpResetConfirm:
+        "确定重置用户「{username}」的动态验证码吗？重置后该用户登录只需密码，需重新绑定才能恢复双因子保护。",
+      totpResetSuccess: "已重置该用户的动态验证码",
+      totpRequiredAlert: "管理员已开启强制动态验证码，请先完成绑定后再使用控制台。",
+
       createUser: "新建用户",
       username: "用户名",
       displayName: "显示名称",
@@ -31,6 +61,7 @@ export default {
       passwordMin: "密码至少 12 位",
       passwordReset: "密码已重置",
       colLastLogin: "最近登录",
+      colTotp: "动态验证码",
 
       corePath: "easytier-core 路径",
       corePathPlaceholder: "easytier-core 或绝对路径",
@@ -83,6 +114,38 @@ export default {
       passwordMismatch: "The two new passwords do not match",
       passwordChanged: "Password changed successfully",
 
+      totpTitle: "Two-factor authentication (TOTP)",
+      totpSubtitle:
+        "Once bound, signing in also requires the 6-digit code from your authenticator app, greatly reducing the risk of a leaked password.",
+      totpEnabled: "Enabled",
+      totpDisabled: "Not enabled",
+      totpBoundAt: "Bound at",
+      totpBind: "Enable 2FA",
+      totpBindAgain: "Re-bind",
+      totpUnbind: "Disable",
+      totpBindHint:
+        "Scan the QR code with an authenticator app (Google Authenticator / Microsoft Authenticator / 1Password…), or enter the secret manually, then confirm with the 6-digit code shown in the app.",
+      totpSecret: "Secret",
+      totpCode: "Verification code",
+      totpCodePlaceholder: "6 digits",
+      totpCodeInvalid: "Please enter the 6-digit verification code",
+      totpBindSuccess: "2FA enabled. The next sign-in will require a verification code",
+      totpUnbindTitle: "Disable 2FA",
+      totpUnbindHint:
+        "Without 2FA, password alone is enough to sign in. Enter both your password and the current verification code to confirm.",
+      totpUnbindSuccess: "2FA disabled",
+      totpRequiredLabel: "Require 2FA for all users",
+      totpRequiredHint:
+        "When enabled, users who have not bound an authenticator must finish binding before using the console; when disabled, binding is optional.",
+      totpPolicySaved: "Security policy updated",
+      totpReset: "Reset 2FA",
+      totpResetTitle: "Reset 2FA",
+      totpResetConfirm:
+        'Reset the 2FA binding of "{username}"? Afterwards the account can sign in with password only until it binds again.',
+      totpResetSuccess: "2FA of this user has been reset",
+      totpRequiredAlert:
+        "The administrator requires 2FA. Please finish binding before using the console.",
+
       createUser: "New User",
       username: "Username",
       displayName: "Display name",
@@ -99,6 +162,7 @@ export default {
       passwordMin: "The password must be at least 12 characters",
       passwordReset: "Password reset",
       colLastLogin: "Last login",
+      colTotp: "2FA",
 
       corePath: "easytier-core path",
       corePathPlaceholder: "easytier-core or an absolute path",

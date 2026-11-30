@@ -7,6 +7,10 @@ export interface SessionUser {
   id: string;
   username: string;
   role: Role;
+  /** 是否已绑定 TOTP 动态验证码 */
+  totpEnabled?: boolean;
+  /** 管理员是否开启了强制绑定 */
+  totpRequired?: boolean;
 }
 
 export const useAuthStore = defineStore("auth", () => {
@@ -35,9 +39,19 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
-  async function login(username: string, password: string): Promise<SessionUser> {
-    const { user: me } = await authApi.login({ username, password });
-    user.value = { id: me.id, username: me.username, role: me.role };
+  async function login(
+    username: string,
+    password: string,
+    totpCode?: string,
+  ): Promise<SessionUser> {
+    const { user: me, totpRequired } = await authApi.login({ username, password, totpCode });
+    user.value = {
+      id: me.id,
+      username: me.username,
+      role: me.role,
+      totpEnabled: me.totpEnabled ?? false,
+      totpRequired: totpRequired ?? false,
+    };
     initialized.value = true;
     return user.value;
   }
@@ -63,9 +77,36 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  /** 绑定/解绑动态验证码后同步本地会话状态。 */
+  function patchTotp(enabled: boolean): void {
+    if (user.value) user.value = { ...user.value, totpEnabled: enabled };
+  }
+
+  /** 重新拉取当前账号信息（用于刷新强制绑定标记）。 */
+  async function refresh(): Promise<void> {
+    try {
+      const { user: me } = await authApi.me();
+      user.value = me as SessionUser;
+    } catch {
+      /* 忽略：401 由 axios 拦截器处理 */
+    }
+  }
+
   function clear(): void {
     user.value = null;
   }
 
-  return { user, initialized, setupTokenRequired, ready, bootstrap, login, setup, logout, clear };
+  return {
+    user,
+    initialized,
+    setupTokenRequired,
+    ready,
+    bootstrap,
+    login,
+    setup,
+    logout,
+    refresh,
+    patchTotp,
+    clear,
+  };
 });

@@ -220,6 +220,8 @@ easytier-core -c config.toml --credential <credential-secret>
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` from a reverse proxy; enable only behind a trusted proxy |
 | `SETUP_TOKEN` | empty | Optional first-run setup token; when set, `/api/auth/setup` must include it |
+| `AUTH_LOG_ENABLED` | `true` | Write the authentication failure log consumed by fail2ban |
+| `AUTH_LOG_PATH` | `<DATA_DIR>/logs/auth.log` | Authentication failure log path (defaults to `/data/logs/auth.log` in the container) |
 | `CORS_ORIGIN` | empty | Allowed CORS origins, comma-separated; can be empty for same-origin deployment |
 | `FRONTEND_DIST` | `frontend/dist` | Frontend static assets directory |
 | `EASYTIER_CORE_PATH` | `easytier-core` | Path to the `easytier-core` executable |
@@ -283,6 +285,8 @@ All endpoints are prefixed with `/api`. Except for `/api/auth/status`, `/api/aut
 - Sessions use httpOnly cookies (SameSite=Lax). Do not set `COOKIE_SECURE` to a misleading `true` when HTTPS is not configured; terminate TLS at a reverse proxy instead.
 - Browser password autofill/save prompts are disabled on the login page and the password is cleared from memory after a successful sign-in. The token cookie is a **session cookie** by default (no `Max-Age`) and expires when the browser closes; set `COOKIE_PERSIST=true` to keep it across browser sessions.
 - Built-in brute-force protection: an account is locked after 5 consecutive failures within 15 minutes (starting at 60s with exponential backoff, capped at 30 minutes), and a source IP is locked for 10 minutes after 20 failures within 10 minutes. Failure counters are persisted in SQLite and survive restarts.
+- **TOTP two-factor authentication** is supported (Google Authenticator / Microsoft Authenticator / 1Password…): once bound, every sign-in requires the 6-digit code. Secrets are encrypted with AES-256-GCM and a code cannot be replayed within the same time step.
+- Authentication failures are written to a structured log (`<DATA_DIR>/logs/auth.log`) that can be consumed by the host **fail2ban** for system-level IP banning.
 - `X-Forwarded-For` / `X-Real-IP` are honored only when `TRUST_PROXY=true`; keep it `false` when the service is directly exposed, otherwise attackers can spoof the source IP and bypass login throttling. When enabled, `X-Real-IP` is preferred; otherwise the **rightmost** valid `X-Forwarded-For` entry is used (written by the nearest proxy, so spoofed left-side values are ignored).
 - Changing/resetting a password invalidates all existing tokens immediately (the JWT is bound to the current password hash); no need to wait for `JWT_TTL`.
 - The login endpoint runs an equally expensive Argon2 verification for non-existent usernames, preventing account enumeration through response timing.
@@ -292,6 +296,88 @@ All endpoints are prefixed with `/api`. Except for `/api/auth/status`, `/api/aut
 - Database, WAL/SHM, network configs and logs are created with `0600` permissions (`umask 077`), so other local accounts cannot read password hashes or encryption keys.
 - `/api/system/info` (data directory) and `/api/system/settings` are admin-only; `/api/system/health` no longer exposes version/environment fingerprinting data.
 - **Complete the initial setup before exposing the service to the Internet** (the `/setup` endpoint), or set `SETUP_TOKEN` and enter it on the setup page; otherwise an attacker may claim the administrator account first. SSH port forwarding or an internal-only network can also be used for initialization.
+
+### Two-factor authentication (TOTP)
+
+Bind from **Settings → Account Security → "Two-factor authentication (TOTP)"** (available to every signed-in user); administrators can also enable "Require 2FA for all users" on the same card.
+
+- Binding: click "Enable 2FA", scan the QR code (or type the secret) with an authenticator app, then confirm with the current 6-digit code. The secret stays inactive until confirmed, so a mis-scanned QR cannot lock you out.
+- Sign-in: after the password step, bound accounts are asked for the 6-digit code. Wrong, expired or replayed codes count as login failures and feed the built-in lockout.
+- Disabling requires both the password and a valid current code, so a stolen session cannot silently drop 2FA.
+- If a user loses the device, an administrator can use **Settings → User Management → "Reset 2FA"**.
+- With the policy set to *required*, unbound accounts are rejected by the API (403 `TOTP_SETUP_REQUIRED`) except for account-related endpoints, and the UI redirects them to the binding card.
+- Secrets are encrypted with a key derived from `APP_SECRET`: **changing `APP_SECRET` invalidates every existing binding.**
+
+### fail2ban integration (optional, recommended for public deployments)
+
+Authentication failures (`login_failed` / `totp_failed`) are appended to `<DATA_DIR>/logs/auth.log`:
+
+```text
+2026-01-02T03:04:05.678Z level=WARN event=login_failed ip=203.0.113.7 user=admin reason=bad_password ua="curl/8.0"
+```
+
+Configure fail2ban on the **host** (bans only the console's public web port, so Harbor / EasyTier P2P ports on the same machine stay reachable).
+
+`/etc/fail2ban/filter.d/easytier-admin.conf`:
+
+```ini
+[Definition]
+failregex = ^\S+ level=WARN event=(?:login_failed|totp_failed) ip=<HOST> user=\S+ reason=\S+
+datepattern = ^%%Y-%%m-%%dT%%H:%%M:%%S
+ignoreregex =
+```
+
+`/etc/fail2ban/action.d/easytier-admin-docker.conf` (bans live in their own chain so a docker re-flush of `DOCKER-USER` does not drop them):
+
+```ini
+[Definition]
+actionstart = iptables -w -N f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -F f2b-etadmin-dk
+              iptables -w -A f2b-etadmin-dk -j RETURN
+              iptables -w -C DOCKER-USER -j f2b-etadmin-dk 2>/dev/null || iptables -w -I DOCKER-USER 1 -j f2b-etadmin-dk
+actionstop  = iptables -w -D DOCKER-USER -j f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -F f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -X f2b-etadmin-dk 2>/dev/null || true
+actionban   = iptables -w -I f2b-etadmin-dk 1 -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP
+actionunban = for i in 1 2 3 4 5 6 7 8 9 10; do iptables -w -C f2b-etadmin-dk -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP 2>/dev/null || break; iptables -w -D f2b-etadmin-dk -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP; done
+
+[Init]
+# Console public port (reverse proxy listen port); adjust to your deployment
+port = 443
+```
+
+`/etc/fail2ban/jail.d/easytier-admin.local`:
+
+```ini
+[easytier-admin]
+enabled  = true
+filter   = easytier-admin
+# logs/auth.log inside the host directory mounted as DATA_DIR
+logpath  = /path/to/easytier-admin/data/logs/auth.log
+backend  = polling
+maxretry = 5
+findtime = 10m
+bantime  = 1h
+bantime.increment = true
+bantime.factor    = 2
+bantime.maxtime   = 1w
+ignoreip = 127.0.0.1/8 ::1
+action   = easytier-admin-docker[port="443"]
+```
+
+With **bridge + port mapping** the traffic goes through `FORWARD` / `DOCKER-USER`, so banning `INPUT` alone has no effect; with **host networking** `INPUT` is enough (add `iptables -w -I INPUT 1 -s <ip> -p tcp --dport <port> -j DROP` to `actionban` and maintain the chain accordingly). Default policy: 5 failures within 10 minutes → 1 hour ban, doubling up to 1 week.
+
+Apply and inspect:
+
+```bash
+sudo fail2ban-client -t && sudo systemctl restart fail2ban
+fail2ban-client status easytier-admin
+fail2ban-client set easytier-admin unbanip 1.2.3.4
+iptables -n -L f2b-etadmin-dk
+tail -f /var/log/fail2ban.log
+```
+
+> If the console sits behind a reverse proxy, set `TRUST_PROXY=true` and make the proxy write `X-Real-IP` (or append to `X-Forwarded-For`); otherwise the log records the proxy address and banning cannot work.
 
 ### Residual risks and deployment guidance
 

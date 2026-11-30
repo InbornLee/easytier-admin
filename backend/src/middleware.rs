@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::error::{forbidden, internal, unauthorized, AppError, AppResult};
 use crate::services::auth::PublicUser;
+use crate::services::settings::is_totp_required;
 use crate::state::SharedState;
 use crate::util::crypto::sha256_hex;
 use crate::util::now_ms;
@@ -120,6 +121,20 @@ impl FromRequestParts<SharedState> for AuthUser {
         // 令牌与当前密码绑定：修改/重置密码后旧令牌立即失效（不等 JWT 过期）。
         if claims.pv.is_empty() || claims.pv != password_version(state, &row.password_hash) {
             return Err(unauthorized("登录状态已失效，请重新登录"));
+        }
+        // 管理员开启「强制绑定动态验证码」后，未绑定账号只能访问账号相关接口，
+        // 否则用户可绕过绑定直接使用控制台。
+        if !row.totp_enabled && is_totp_required(state) {
+            let path = parts.uri.path();
+            let allowed = path.starts_with("/api/auth/") || path == "/api/system/info";
+            if !allowed {
+                return Err(AppError::new(
+                    403,
+                    "管理员已开启强制动态验证码，请先在「系统设置 → 账号安全」完成绑定",
+                    "TOTP_SETUP_REQUIRED",
+                )
+                .with_details(json!({ "totpRequired": true })));
+            }
         }
         Ok(AuthUser {
             id: row.id,

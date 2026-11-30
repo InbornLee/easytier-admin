@@ -12,6 +12,7 @@ use crate::services::auth::{
     create_user, delete_user, get_user_by_id, list_selectable_users, list_users, reset_password,
     update_user, CreateUserInput, UpdateUserInput,
 };
+use crate::services::totp;
 use crate::state::SharedState;
 
 #[derive(Deserialize)]
@@ -59,6 +60,7 @@ pub fn router() -> Router<SharedState> {
             "/api/users/{id}/reset-password",
             post(reset_password_handler),
         )
+        .route("/api/users/{id}/totp/reset", post(reset_totp_handler))
 }
 
 async fn selectable_handler(
@@ -169,6 +171,32 @@ async fn reset_password_handler(
             user_id: Some(admin.0.id),
             username: Some(admin.0.username),
             action: "user.reset-password".to_string(),
+            resource_type: Some("user".to_string()),
+            resource_id: Some(id),
+            detail: None,
+            ip: None,
+            user_agent: None,
+        },
+    );
+    Ok(JsonResponse(json!({ "ok": true })))
+}
+
+/// 管理员强制重置某用户的动态验证码绑定（用户丢失设备时使用）。
+async fn reset_totp_handler(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    admin: AdminUser,
+) -> AppResult<JsonResponse<serde_json::Value>> {
+    if get_user_by_id(&state, &id)?.is_none() {
+        return Err(bad_request("用户不存在", None));
+    }
+    totp::admin_reset(&state, &id)?;
+    record_audit(
+        &state,
+        AuditInput {
+            user_id: Some(admin.0.id),
+            username: Some(admin.0.username),
+            action: "user.totp-reset".to_string(),
             resource_type: Some("user".to_string()),
             resource_id: Some(id),
             detail: None,

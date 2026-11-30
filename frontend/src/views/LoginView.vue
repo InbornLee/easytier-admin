@@ -16,7 +16,9 @@ const auth = useAuthStore();
 const { t } = useI18n();
 const formRef = ref<FormInst | null>(null);
 const loading = ref(false);
-const model = reactive({ username: "", password: "" });
+const model = reactive({ username: "", password: "", totpCode: "" });
+// 已绑定 TOTP 的账号需要第二步：密码通过后展示动态码输入框
+const needTotp = ref(false);
 
 // 失败锁定倒计时：后端返回 429 + details.retryAfter 时禁用按钮并显示剩余时间
 const lockRemaining = ref(0);
@@ -54,21 +56,56 @@ function lockoutSeconds(error: unknown): number {
 
 onUnmounted(stopLockTimer);
 
+/** 后端用 401 + code 提示需要补充动态验证码（而不是密码错误）。 */
+function totpChallenge(error: unknown): "required" | "invalid" | null {
+  if (!axios.isAxiosError(error)) return null;
+  const code = (error.response?.data as { code?: string } | undefined)?.code;
+  if (code === "TOTP_REQUIRED") return "required";
+  if (code === "TOTP_INVALID" || code === "TOTP_REPLAYED") return "invalid";
+  return null;
+}
+
+function backToCredentials() {
+  needTotp.value = false;
+  model.totpCode = "";
+}
+
 async function submit() {
   if (loading.value || lockRemaining.value > 0) return;
   if (!model.username || !model.password) {
     message.warning(t("auth.needCredentials"));
     return;
   }
+  if (needTotp.value && model.totpCode.trim().length !== 6) {
+    message.warning(t("auth.totpNeeded"));
+    return;
+  }
   loading.value = true;
   try {
-    await auth.login(model.username, model.password);
+    await auth.login(
+      model.username,
+      model.password,
+      needTotp.value ? model.totpCode.trim() : undefined,
+    );
     // 提交后立即清空密码，避免浏览器密码管理器/表单历史保留凭据
     model.password = "";
+    model.totpCode = "";
+    needTotp.value = false;
     message.success(t("auth.loginSuccess"));
     const redirect = (route.query.redirect as string) || "/";
     router.push(redirect);
   } catch (err) {
+    const challenge = totpChallenge(err);
+    if (challenge) {
+      needTotp.value = true;
+      model.totpCode = "";
+      if (challenge === "required") {
+        message.info(t("auth.totpPrompt"));
+      } else {
+        message.error(extractError(err));
+      }
+      return;
+    }
     const seconds = lockoutSeconds(err);
     if (seconds > 0) {
       startLockout(seconds);
@@ -116,6 +153,7 @@ async function submit() {
             v-model:value="model.password"
             type="password"
             show-password-on="click"
+            :disabled="needTotp"
             :placeholder="t('auth.passwordPlaceholder')"
             :input-props="{
               autocomplete: 'new-password',
@@ -123,6 +161,23 @@ async function submit() {
               spellcheck: false,
             }"
           />
+        </n-form-item>
+        <n-form-item v-if="needTotp" :label="t('auth.totpLabel')">
+          <n-input
+            v-model:value="model.totpCode"
+            :autofocus="true"
+            :maxlength="6"
+            :placeholder="t('auth.totpPlaceholder')"
+            :input-props="{
+              autocomplete: 'one-time-code',
+              inputmode: 'numeric',
+              name: 'et-admin-totp',
+              spellcheck: false,
+            }"
+          />
+          <template #feedback>
+            <span class="totp-hint">{{ t("auth.totpHint") }}</span>
+          </template>
         </n-form-item>
         <n-button
           type="primary"
@@ -137,6 +192,15 @@ async function submit() {
               ? t("auth.lockedRetry", { seconds: lockRemaining })
               : t("auth.login")
           }}
+        </n-button>
+        <n-button
+          v-if="needTotp"
+          quaternary
+          block
+          style="margin-top: 8px"
+          @click="backToCredentials"
+        >
+          {{ t("auth.backToCredentials") }}
         </n-button>
       </n-form>
       <div class="auth-foot">{{ t("app.footer") }}</div>
@@ -199,5 +263,9 @@ async function submit() {
   font-size: 12px;
   opacity: 0.5;
   margin-top: 18px;
+}
+.totp-hint {
+  font-size: 12px;
+  opacity: 0.65;
 }
 </style>

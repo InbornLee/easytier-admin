@@ -2,14 +2,16 @@
 import { computed, h, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
+import QRCode from "qrcode";
 import type { DataTableColumns, FormInst } from "naive-ui";
-import { NButton, NIcon } from "naive-ui";
+import { NButton, NIcon, NTag } from "naive-ui";
 import {
   RefreshOutline,
   SaveOutline,
   TrashOutline,
   KeyOutline,
   AddOutline,
+  ShieldCheckmarkOutline,
 } from "@vicons/ionicons5";
 import CopyText from "@/components/CopyText.vue";
 import { authApi, systemApi, userApi } from "@/api";
@@ -17,7 +19,7 @@ import { extractError } from "@/api/client";
 import { message, dialog } from "@/utils/feedback";
 import { formatTime, secondsToUptime } from "@/utils/format";
 import { useAuthStore } from "@/stores/auth";
-import type { SystemBinaries, SystemInfo, User } from "@/types";
+import type { SystemBinaries, SystemInfo, TotpEnrollment, TotpStatus, User } from "@/types";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -59,6 +61,142 @@ async function changePassword() {
   } finally {
     pwLoading.value = false;
   }
+}
+
+// ---------------- 动态验证码（TOTP） ----------------
+const totpStatus = ref<TotpStatus | null>(null);
+const totpPolicy = ref<"optional" | "required">("optional");
+const showTotpBindModal = ref(false);
+const totpBindLoading = ref(false);
+const totpSubmitting = ref(false);
+const totpEnrollment = ref<TotpEnrollment | null>(null);
+const totpQrCode = ref("");
+const totpCodeValue = ref("");
+const showTotpUnbindModal = ref(false);
+const totpUnbindSubmitting = ref(false);
+const totpUnbindModel = reactive({ password: "", code: "" });
+
+/** 管理员已强制绑定、但当前账号尚未绑定：此时其它功能被后端拒绝。 */
+const needsTotpSetup = computed(
+  () => !!auth.user?.totpRequired && !auth.user?.totpEnabled,
+);
+
+async function loadTotpStatus() {
+  try {
+    const status = await authApi.totpStatus();
+    totpStatus.value = status;
+    totpPolicy.value = status.required ? "required" : "optional";
+  } catch {
+    /* 未登录或接口暂时不可用时保持默认展示 */
+  }
+}
+
+async function openTotpBind() {
+  totpCodeValue.value = "";
+  totpEnrollment.value = null;
+  totpQrCode.value = "";
+  showTotpBindModal.value = true;
+  totpBindLoading.value = true;
+  try {
+    const enrollment = await authApi.totpSetup();
+    totpEnrollment.value = enrollment;
+    totpQrCode.value = await QRCode.toDataURL(enrollment.otpauthUrl, {
+      margin: 1,
+      width: 208,
+      errorCorrectionLevel: "M",
+    });
+  } catch (err) {
+    message.error(extractError(err));
+    showTotpBindModal.value = false;
+  } finally {
+    totpBindLoading.value = false;
+  }
+}
+
+async function submitTotpBind() {
+  const code = totpCodeValue.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    message.warning(t("settings.totpCodeInvalid"));
+    return;
+  }
+  totpSubmitting.value = true;
+  try {
+    await authApi.totpEnable(code);
+    message.success(t("settings.totpBindSuccess"));
+    showTotpBindModal.value = false;
+    auth.patchTotp(true);
+    await loadTotpStatus();
+    await loadUsers();
+  } catch (err) {
+    message.error(extractError(err));
+  } finally {
+    totpSubmitting.value = false;
+  }
+}
+
+function openTotpUnbind() {
+  totpUnbindModel.password = "";
+  totpUnbindModel.code = "";
+  showTotpUnbindModal.value = true;
+}
+
+async function submitTotpUnbind() {
+  const code = totpUnbindModel.code.trim();
+  if (!totpUnbindModel.password || !/^\d{6}$/.test(code)) {
+    message.warning(t("settings.totpCodeInvalid"));
+    return;
+  }
+  totpUnbindSubmitting.value = true;
+  try {
+    await authApi.totpDisable({ password: totpUnbindModel.password, code });
+    message.success(t("settings.totpUnbindSuccess"));
+    showTotpUnbindModal.value = false;
+    totpUnbindModel.password = "";
+    totpUnbindModel.code = "";
+    auth.patchTotp(false);
+    await loadTotpStatus();
+    await loadUsers();
+  } catch (err) {
+    message.error(extractError(err));
+  } finally {
+    totpUnbindSubmitting.value = false;
+  }
+}
+
+async function saveTotpPolicy(value: "optional" | "required") {
+  try {
+    await systemApi.updateSettings({ "security.totpMode": value });
+    totpPolicy.value = value;
+    message.success(t("settings.totpPolicySaved"));
+    await auth.refresh();
+    await loadTotpStatus();
+    await loadSettings();
+  } catch (err) {
+    message.error(extractError(err));
+    await loadTotpStatus();
+  }
+}
+
+function confirmResetTotp(user: User) {
+  dialog.warning({
+    title: t("settings.totpResetTitle"),
+    content: t("settings.totpResetConfirm", { username: user.username }),
+    positiveText: t("settings.totpReset"),
+    negativeText: t("common.cancel"),
+    onPositiveClick: async () => {
+      try {
+        await userApi.resetTotp(user.id);
+        message.success(t("settings.totpResetSuccess"));
+        if (user.id === auth.user?.id) {
+          auth.patchTotp(false);
+          await loadTotpStatus();
+        }
+        await loadUsers();
+      } catch (err) {
+        message.error(extractError(err));
+      }
+    },
+  });
 }
 
 // ---------------- 用户管理 ----------------
@@ -191,6 +329,24 @@ const userColumns = computed<DataTableColumns<User>>(() => [
     render: (u) => (u.disabled ? t("common.disabled") : t("common.enabled")),
   },
   {
+    title: t("settings.colTotp"),
+    key: "totpEnabled",
+    width: 110,
+    render: (u) =>
+      h(
+        NTag,
+        {
+          size: "small",
+          bordered: false,
+          type: u.totpEnabled ? "success" : "default",
+        },
+        {
+          default: () =>
+            u.totpEnabled ? t("settings.totpEnabled") : t("settings.totpDisabled"),
+        },
+      ),
+  },
+  {
     title: t("settings.colLastLogin"),
     key: "lastLoginAt",
     width: 170,
@@ -199,7 +355,7 @@ const userColumns = computed<DataTableColumns<User>>(() => [
   {
     title: t("common.actions"),
     key: "actions",
-    width: 220,
+    width: 330,
     render: (u) =>
       h("div", { class: "row-actions" }, [
         h(
@@ -211,6 +367,16 @@ const userColumns = computed<DataTableColumns<User>>(() => [
           NButton,
           { size: "tiny", quaternary: true, onClick: () => resetPassword(u) },
           { default: () => t("settings.resetPassword") },
+        ),
+        h(
+          NButton,
+          {
+            size: "tiny",
+            quaternary: true,
+            disabled: !u.totpEnabled,
+            onClick: () => confirmResetTotp(u),
+          },
+          { default: () => t("settings.totpReset") },
         ),
         h(
           NButton,
@@ -235,6 +401,7 @@ const settings = reactive({
   "easytier.rpcPortStart": 15888,
   "easytier.listenPortStart": 11010,
   "log.retentionDays": 30,
+  "security.totpMode": "optional",
 });
 const settingsLoading = ref(false);
 const binaries = ref<SystemBinaries | null>(null);
@@ -284,6 +451,13 @@ async function loadInfo() {
 }
 
 onMounted(async () => {
+  await loadTotpStatus();
+  if (needsTotpSetup.value) {
+    // 强制绑定期间其它接口都会被后端拒绝，只加载账号安全相关内容。
+    activeTab.value = "security";
+    message.warning(t("settings.totpRequiredAlert"));
+    return;
+  }
   await Promise.all([loadInfo(), loadUsers(), loadSettings(), checkBinaries()]);
 });
 </script>
@@ -337,6 +511,76 @@ onMounted(async () => {
               </n-button>
             </n-form-item>
           </n-form>
+
+          <n-divider />
+
+          <n-card size="small" :title="t('settings.totpTitle')">
+            <div class="totp-row">
+              <div>
+                <div class="totp-line">
+                  <n-tag
+                    :type="totpStatus?.enabled ? 'success' : 'default'"
+                    size="small"
+                    :bordered="false"
+                  >
+                    {{
+                      totpStatus?.enabled
+                        ? t("settings.totpEnabled")
+                        : t("settings.totpDisabled")
+                    }}
+                  </n-tag>
+                  <span v-if="totpStatus?.enabled && totpStatus.boundAt" class="hint">
+                    {{ t("settings.totpBoundAt") }}：{{ formatTime(totpStatus.boundAt) }}
+                  </span>
+                </div>
+                <div class="hint totp-desc">{{ t("settings.totpSubtitle") }}</div>
+              </div>
+              <div class="totp-actions">
+                <n-button
+                  v-if="!totpStatus?.enabled"
+                  type="primary"
+                  size="small"
+                  @click="openTotpBind"
+                >
+                  <template #icon>
+                    <n-icon :component="ShieldCheckmarkOutline" />
+                  </template>
+                  {{ t("settings.totpBind") }}
+                </n-button>
+                <n-button
+                  v-else
+                  size="small"
+                  type="error"
+                  quaternary
+                  @click="openTotpUnbind"
+                >
+                  {{ t("settings.totpUnbind") }}
+                </n-button>
+              </div>
+            </div>
+
+            <n-alert
+              v-if="needsTotpSetup"
+              type="warning"
+              :show-icon="true"
+              style="margin-top: 12px"
+            >
+              {{ t("settings.totpRequiredAlert") }}
+            </n-alert>
+
+            <template v-if="isAdmin">
+              <n-divider title-placement="left" style="margin: 14px 0 10px">
+                {{ t("settings.totpRequiredLabel") }}
+              </n-divider>
+              <div class="totp-policy">
+                <n-switch
+                  :value="totpPolicy === 'required'"
+                  @update:value="(v: boolean) => saveTotpPolicy(v ? 'required' : 'optional')"
+                />
+                <span class="hint">{{ t("settings.totpRequiredHint") }}</span>
+              </div>
+            </template>
+          </n-card>
         </n-tab-pane>
 
         <!-- 用户管理 -->
@@ -556,6 +800,97 @@ onMounted(async () => {
         </div>
       </template>
     </n-modal>
+
+    <!-- 绑定动态验证码：扫码 + 输入一次动态码确认 -->
+    <n-modal
+      v-model:show="showTotpBindModal"
+      preset="card"
+      :title="t('settings.totpBind')"
+      style="width: 480px; max-width: 94vw"
+    >
+      <n-spin :show="totpBindLoading">
+        <div class="totp-bind">
+          <p class="hint totp-desc">{{ t("settings.totpBindHint") }}</p>
+          <div v-if="totpQrCode" class="totp-qr">
+            <img :src="totpQrCode" :alt="t('settings.totpBind')" />
+          </div>
+          <div v-if="totpEnrollment" class="totp-secret">
+            <span class="hint">{{ t("settings.totpSecret") }}</span>
+            <CopyText :text="totpEnrollment.secret" />
+          </div>
+          <n-form-item :label="t('settings.totpCode')" style="margin-top: 12px">
+            <n-input
+              v-model:value="totpCodeValue"
+              :maxlength="6"
+              :placeholder="t('settings.totpCodePlaceholder')"
+              :input-props="{
+                inputmode: 'numeric',
+                autocomplete: 'one-time-code',
+                spellcheck: false,
+              }"
+            />
+          </n-form-item>
+        </div>
+      </n-spin>
+      <template #footer>
+        <div class="modal-footer">
+          <n-button @click="showTotpBindModal = false">{{ t("common.cancel") }}</n-button>
+          <n-button
+            type="primary"
+            :loading="totpSubmitting"
+            :disabled="totpBindLoading"
+            @click="submitTotpBind"
+          >
+            {{ t("settings.totpBind") }}
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 解绑动态验证码：密码 + 当前动态码 -->
+    <n-modal
+      v-model:show="showTotpUnbindModal"
+      preset="card"
+      :title="t('settings.totpUnbindTitle')"
+      style="width: 460px; max-width: 94vw"
+    >
+      <n-alert type="warning" :show-icon="true" class="totp-alert">
+        {{ t("settings.totpUnbindHint") }}
+      </n-alert>
+      <n-form label-placement="top">
+        <n-form-item :label="t('settings.oldPassword')">
+          <n-input
+            v-model:value="totpUnbindModel.password"
+            type="password"
+            show-password-on="click"
+          />
+        </n-form-item>
+        <n-form-item :label="t('settings.totpCode')">
+          <n-input
+            v-model:value="totpUnbindModel.code"
+            :maxlength="6"
+            :placeholder="t('settings.totpCodePlaceholder')"
+            :input-props="{
+              inputmode: 'numeric',
+              autocomplete: 'one-time-code',
+              spellcheck: false,
+            }"
+          />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <div class="modal-footer">
+          <n-button @click="showTotpUnbindModal = false">{{ t("common.cancel") }}</n-button>
+          <n-button
+            type="error"
+            :loading="totpUnbindSubmitting"
+            @click="submitTotpUnbind"
+          >
+            {{ t("settings.totpUnbind") }}
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -591,5 +926,59 @@ onMounted(async () => {
   flex-direction: column;
   gap: 4px;
   line-height: 1.6;
+}
+.totp-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.totp-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.totp-desc {
+  margin: 8px 0 0;
+  font-size: 12px;
+  opacity: 0.7;
+  max-width: 560px;
+  line-height: 1.6;
+}
+.totp-actions {
+  flex-shrink: 0;
+}
+.totp-policy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.totp-policy .hint {
+  font-size: 12px;
+  opacity: 0.7;
+  line-height: 1.6;
+}
+.totp-bind {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.totp-qr img {
+  width: 208px;
+  height: 208px;
+  border-radius: 8px;
+  background: #fff;
+  padding: 6px;
+}
+.totp-secret {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.totp-alert {
+  margin-bottom: 12px;
+  font-size: 12px;
 }
 </style>

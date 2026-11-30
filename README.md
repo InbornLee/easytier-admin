@@ -25,6 +25,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | 管理员与账号 | 首次运行初始化管理员；Argon2id 强哈希；强密码策略；多用户与角色（管理员/运维/访客）；修改/重置密码 |
+| 账号安全 | TOTP 动态验证码（扫码绑定、登录二次验证、管理员可强制/重置）、登录失败锁定、鉴权失败日志对接 fail2ban |
 | 网络管理 | 新建/编辑/删除网络（共享节点实例），启停/重启，自动启动，自动分配监听端口与 RPC 端口，安全模式、`network_secret`（KDF 派生）与固定公钥 |
 | 节点管理 | 新建**固定节点**（`network_secret` 接入，不签发凭据）或**临时节点**（签发凭据）；自动分配虚拟 IP；节点在线状态、延迟、流量、NAT 类型；一键接入命令 / `config.toml` / 二维码 |
 | 连接拓扑 | 基于实时 peer 数据渲染节点连接图（Vue Flow），区分直连/中继、在线/离线 |
@@ -220,6 +221,8 @@ easytier-core -c config.toml --credential <凭据密钥>
 | `COOKIE_SECURE` | `false` | 经 HTTPS 访问时设为 `true` |
 | `TRUST_PROXY` | `false` | 是否信任反向代理的 `X-Forwarded-For` / `X-Real-IP`；仅置于可信反代之后时启用 |
 | `SETUP_TOKEN` | 空 | 可选的首次初始化令牌；非空时 `/api/auth/setup` 必须携带该令牌 |
+| `AUTH_LOG_ENABLED` | `true` | 是否写入供 fail2ban 采集的鉴权失败日志 |
+| `AUTH_LOG_PATH` | `<DATA_DIR>/logs/auth.log` | 鉴权失败日志路径（容器内默认 `/data/logs/auth.log`） |
 | `CORS_ORIGIN` | 空 | 允许的跨域来源，逗号分隔；同源部署可留空 |
 | `FRONTEND_DIST` | `frontend/dist` | 前端静态资源目录 |
 | `EASYTIER_CORE_PATH` | `easytier-core` | `easytier-core` 可执行文件路径 |
@@ -244,8 +247,11 @@ easytier-core -c config.toml --credential <凭据密钥>
 | GET | `/api/auth/status` | 是否已初始化 |
 | POST | `/api/auth/setup` | 初始化管理员 |
 | POST | `/api/auth/login` / `logout` | 登录/登出 |
-| GET | `/api/auth/me` | 当前用户 |
+| GET | `/api/auth/me` | 当前用户（含动态验证码绑定状态） |
 | POST | `/api/auth/change-password` | 修改密码 |
+| GET | `/api/auth/totp` | 当前账号动态验证码状态 |
+| POST | `/api/auth/totp/{setup,enable,disable}` | 绑定 / 确认 / 解绑动态验证码 |
+| POST | `/api/users/:id/totp/reset` | 强制重置某用户的动态验证码（管理员） |
 | GET | `/api/users` | 用户列表（管理员） |
 | POST/PATCH/DELETE | `/api/users[/:id]` | 用户增改删（管理员） |
 | POST | `/api/users/:id/reset-password` | 重置密码（管理员） |
@@ -281,6 +287,8 @@ easytier-core -c config.toml --credential <凭据密钥>
 - 登录态使用 httpOnly Cookie（SameSite=Lax），未配置 HTTPS 时请勿将 `COOKIE_SECURE` 设为误导性的 `true`，并在反向代理层启用 TLS。
 - 登录页默认关闭浏览器密码自动填充与保存提示，并在登录成功后清空内存中的密码；登录令牌默认使用**会话 Cookie**（不带 `Max-Age`），关闭浏览器即失效。如需跨浏览器会话保持，可显式设置 `COOKIE_PERSIST=true`。
 - 内置防爆破机制：同一账号 15 分钟内连续失败 5 次后锁定（60 秒起指数退避，单次最长 30 分钟）；同一来源 IP 10 分钟内失败 20 次后锁定 10 分钟。失败计数持久化到 SQLite，服务重启不会重置锁定。
+- 支持 **TOTP 双因子认证**（Google Authenticator / Microsoft Authenticator / 1Password 等）：绑定后每次登录都必须输入 6 位动态码；密钥以 AES-256-GCM 加密入库，同一时间步的动态码不可重放。
+- 鉴权失败会写入结构化日志（`<DATA_DIR>/logs/auth.log`），可直接对接宿主机 **fail2ban** 实现系统级 IP 封禁，详见下文。
 - 只有在 `TRUST_PROXY=true` 时才信任 `X-Forwarded-For` / `X-Real-IP`；服务直接暴露时请保持 `false`，否则攻击者可伪造来源 IP 绕过登录限流。开启后优先采用 `X-Real-IP`，否则取 `X-Forwarded-For` **最右侧**的合法地址（最近的代理写入，客户端伪造的左侧值会被忽略）。
 - 修改/重置密码后，所有旧登录令牌立即失效（JWT 与当前密码哈希绑定），无需等待 `JWT_TTL` 过期。
 - 登录接口对不存在的用户名也执行同等代价的 Argon2 校验，避免通过响应时间差异枚举账号。
@@ -290,6 +298,92 @@ easytier-core -c config.toml --credential <凭据密钥>
 - 数据库、WAL/SHM、网络配置与日志以 `0600` 权限创建（进程 `umask 077`），避免同机其他账号读取密码哈希或加密密钥。
 - `/api/system/info`（含数据目录）、`/api/system/settings` 仅管理员可访问；`/api/system/health` 不返回版本/环境等指纹信息。
 - **首次部署请务必在暴露到公网之前完成初始化**（`/setup`），或设置 `SETUP_TOKEN` 并在初始化页面填入，否则存在管理员账号被抢注的风险；也可通过 SSH 端口转发或仅内网访问完成初始化。
+
+### 双因子认证（TOTP）
+
+绑定入口：**系统设置 → 账号安全 →「动态验证码（TOTP 双因子）」**（所有登录用户都可访问该页并自助绑定）；管理员可在同一张卡片中开启「强制所有用户绑定动态验证码」。
+
+- 绑定流程：点击「绑定动态验证码」→ 用认证器 App 扫描二维码（或手动输入密钥）→ 填入 App 显示的 6 位动态码确认。密钥在确认成功前不生效，避免绑错设备后被锁在门外。
+- 登录流程：密码通过后，若账号已绑定，登录页会切换到动态码输入步骤；动态码错误、过期或重复使用都会计入登录失败次数（与内置锁定联动）。
+- 解绑需要「密码 + 当前动态码」双重确认，防止会话被盗后直接关闭双因子。
+- 用户丢失设备时，管理员可在 **系统设置 → 用户管理** 中点击「重置动态验证码」，该用户随后可用密码登录并重新绑定。
+- 强制模式下，未绑定用户的其它接口会被后端拒绝（403 `TOTP_SETUP_REQUIRED`），前端会将其引导到账号安全页完成绑定。
+- 绑定密钥使用 `APP_SECRET` 派生的密钥加密：**更换 `APP_SECRET` 会导致所有已绑定的动态码失效**，需要用户重新绑定。
+
+### fail2ban 联动（可选，推荐的公网部署加固）
+
+控制台的鉴权失败事件（`login_failed` / `totp_failed`）会写入 `<DATA_DIR>/logs/auth.log`，行格式固定：
+
+```text
+2026-01-02T03:04:05.678Z level=WARN event=login_failed ip=203.0.113.7 user=admin reason=bad_password ua="curl/8.0"
+```
+
+在**宿主机**按下列配置接入（只封控制台对外 Web 端口，避免误伤同机的 Harbor、EasyTier P2P 等端口）。
+
+`/etc/fail2ban/filter.d/easytier-admin.conf`：
+
+```ini
+[Definition]
+failregex = ^\S+ level=WARN event=(?:login_failed|totp_failed) ip=<HOST> user=\S+ reason=\S+
+datepattern = ^%%Y-%%m-%%dT%%H:%%M:%%S
+ignoreregex =
+```
+
+`/etc/fail2ban/action.d/easytier-admin-docker.conf`（封禁放在独立链上，避免 docker 重刷 `DOCKER-USER` 时丢失规则）：
+
+```ini
+[Definition]
+actionstart = iptables -w -N f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -F f2b-etadmin-dk
+              iptables -w -A f2b-etadmin-dk -j RETURN
+              iptables -w -C DOCKER-USER -j f2b-etadmin-dk 2>/dev/null || iptables -w -I DOCKER-USER 1 -j f2b-etadmin-dk
+actionstop  = iptables -w -D DOCKER-USER -j f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -F f2b-etadmin-dk 2>/dev/null || true
+              iptables -w -X f2b-etadmin-dk 2>/dev/null || true
+actionban   = iptables -w -I f2b-etadmin-dk 1 -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP
+actionunban = for i in 1 2 3 4 5 6 7 8 9 10; do iptables -w -C f2b-etadmin-dk -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP 2>/dev/null || break; iptables -w -D f2b-etadmin-dk -s <ip> -p tcp -m conntrack --ctstate NEW --ctorigdstport <port> -j DROP; done
+
+[Init]
+# 控制台对外端口（反向代理监听端口），按实际部署修改
+port = 443
+```
+
+`/etc/fail2ban/jail.d/easytier-admin.local`：
+
+```ini
+[easytier-admin]
+enabled  = true
+filter   = easytier-admin
+# 宿主机上 DATA_DIR 挂载目录下的 logs/auth.log
+logpath  = /path/to/easytier-admin/data/logs/auth.log
+backend  = polling
+maxretry = 5
+findtime = 10m
+bantime  = 1h
+bantime.increment = true
+bantime.factor    = 2
+bantime.maxtime   = 1w
+ignoreip = 127.0.0.1/8 ::1
+action   = easytier-admin-docker[port="443"]
+```
+
+**bridge + 端口映射**时外部流量走 `FORWARD` / `DOCKER-USER`，只封 `INPUT` 无效；**host 网络**部署则封 `INPUT` 即可（在 `actionban` 里追加 `iptables -w -I INPUT 1 -s <ip> -p tcp --dport <port> -j DROP`，并同步维护独立链）。默认规则：10 分钟内 5 次失败即封禁 1 小时，重复触发按 2 倍递增（上限 1 周）。
+
+生效与排查：
+
+```bash
+sudo fail2ban-client -t && sudo systemctl restart fail2ban
+fail2ban-client status easytier-admin
+fail2ban-client set easytier-admin unbanip 1.2.3.4
+iptables -n -L f2b-etadmin-dk
+tail -f /var/log/fail2ban.log
+```
+
+注意：
+
+- **必须让应用拿到真实客户端 IP**。若控制台位于 Nginx / Caddy 等反向代理之后，请设置 `TRUST_PROXY=true`，并在代理中写入 `X-Real-IP $remote_addr`（或追加式 `X-Forwarded-For`）；否则日志中的 IP 是代理地址，fail2ban 无法封禁真实来源（且可能误封代理）。
+- 内置 `login_guard` 与 fail2ban 是互补关系：前者对账号/IP 做短时锁定（应用层，重启不丢），后者在防火墙层长期封禁扫描源 IP。
+- 若容器访问日志挂载在非默认路径，用 `AUTH_LOG_PATH` 调整，并把 `--log` 指向宿主机对应路径。
 
 ### 残余风险与部署建议
 
@@ -316,9 +410,9 @@ easytier-core -c config.toml --credential <凭据密钥>
 │       ├── error.rs         # 统一错误响应
 │       ├── middleware.rs    # JWT 鉴权、限流、Cookie
 │       ├── easytier/        # TOML 生成、CLI 封装、进程管理
-│       ├── services/        # 网络/节点/凭据/日志/审计/指标
+│       ├── services/        # 网络/节点/凭据/日志/审计/指标/TOTP/鉴权日志
 │       ├── routes/          # REST 路由 + SSE
-│       └── util/            # 加解密、密码、X25519、格式化
+│       └── util/            # 加解密、密码、TOTP、X25519、格式化
 ├── frontend/                # Vue3 前端
 │   └── src/{views,components,stores,api,router,layouts,utils}
 ├── Dockerfile
